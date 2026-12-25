@@ -1,0 +1,27 @@
+# VCS
+.git
+.gitignore
+
+# Python build artifacts
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# Virtual envs
+.venv/
+venv/
+
+# Test artifacts
+test-results/
+playwright-report/
+
+# Runtime log data (regenerated at boot; do not ship)
+logs/
+
+# Local env / secrets / tooling
+.env
+*.local
+.railway/
+.claude/
+CLAUDE.md
