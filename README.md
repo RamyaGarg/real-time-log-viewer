@@ -35,11 +35,11 @@ Server runs at `http://localhost:8000`.
 ## 📂 Structure
 
 ```
-starter-repo/
+real-time-log-viewer/
 ├── backend/
-│   ├── main.py          # FastAPI application with auto-port detection
-│   ├── utils.py         # SSEManager, retry_with_backoff, tail_file
-│   └── models.py        # Pydantic models
+│   ├── main.py          # FastAPI app (lifespan, auto-port detection, SSE/REST routes)
+│   ├── utils.py         # SSEManager, RingBuffer, last_n_lines, TailWatcher
+│   └── models.py        # Pydantic models (AppendRequest with bounds)
 ├── static/
 │   └── index.html       # Tailwind UI with SSE integration
 ├── tests/
@@ -48,11 +48,13 @@ starter-repo/
 │   ├── test_commands.txt    # Manual curl verification
 │   ├── code_review.py       # Code cleanup & security scan
 │   ├── setup_project.py     # Project initialization
+│   ├── sse_smoke.py         # SSE stream smoke test
+│   ├── rot_smoke.py         # Rotation-detection smoke test
 │   └── deploy.py            # GitHub PR + deploy + docs
 ├── CLAUDE.md            # 6-phase workflow with STOP gates
 ├── requirements.txt     # Python deps
-├── Procfile             # Heroku/Render start command
-├── Dockerfile           # Container build
+├── Procfile             # Render/Railway start command
+├── Dockerfile           # Container build (python:3.11-slim)
 ├── render.yaml          # Render Blueprint
 └── README.md            # This file
 ```
@@ -76,9 +78,10 @@ Run full workflow: `/full-run "problem statement"`
 # Manual verification
 curl http://localhost:8000/health
 
-# E2E Tests (requires Playwright + a running server on :8000)
-pip install playwright
-python -m pytest tests/e2e/test_browser_service.py -v
+# E2E Tests (Playwright via pytest — start the app on :8001 first: PORT=8001 python backend/main.py)
+pip install playwright pytest-playwright
+playwright install chromium
+python -m pytest tests/e2e -v
 ```
 
 ## 🔍 Code Review
@@ -105,42 +108,37 @@ This will:
 
 | Method | Path | Description |
 |--------|------|-------------|
-| GET | `/` | Tailwind UI |
-| GET | `/health` | Health check |
-| GET | `/events` | SSE stream for live session updates |
-| POST | `/start` | Launch operation (problem-specific) |
-| GET | `/geturl?session_id=...` | Get resource (problem-specific) |
-| POST | `/stop` | Stop operation (problem-specific) |
-| POST | `/cleanup` | Cleanup operation (problem-specific) |
-| GET | `/sessions` | List in-memory resources |
+| GET | `/` | Tailwind UI (`static/index.html`) |
+| GET | `/health` | Health check + SSE subscriber count |
+| GET | `/api/tail?lines=10` | Last N lines of the log (backward seek, O(N) memory) |
+| GET | `/events?lines=10` | SSE stream — `start` seed, then live `line` / `status` events |
+| POST | `/log/append` | Append `count` × `message` lines (validated bounds) |
+| POST | `/log/demo` | Background sample-traffic generator (~20s) |
 
 ## 🏗 Architecture Diagram
 
 ```
-┌─────────────┐  REST /start /stop /geturl /cleanup  ┌──────────────────┐
-│  Browser     │ ───────────────────────────────────▶ │  FastAPI         │
-│  (Client UI) │ ◀─────────────────────────────────── │  (Backend)      │
-└─────┬───────┘      SSE /events (live updates)      └──────┬─────────┘
-      │                                                     │
-      ▼  live table / URL modal                             ▼
-┌─────────────┐  External API  ┌──────────────┐    ┌─────────────┐
-│  Client     │ ◀─────────────▶ │ In-Memory    │    │ Background  │
-│  (CDP/Other)│                 │ Data Store   │    │ Workers     │
-└─────────────┘                 │ (Dict+Lock)  │    │ (Retry)     │
-                                 └──────────────┘    └─────────────┘
+┌─────────────┐  POST /log/append   ┌────────────────────────────┐
+│  Browser UI │ ──────────────────▶ │  FastAPI (single service)  │
+│  (many)     │   SSE GET /events   │                            │
+│             │ ◀────────────────── │  TailWatcher → SSEManager  │
+└─────────────┘  seed + live lines  │  RingBuffer(200) in-memory │
+                                     └──────────────┬─────────────┘
+                                                    ▼  incremental poll
+                                             logs/app.log
 ```
 
 ## 📦 Deployment
 
-### Render (recommended — Docker blueprint)
+### Render (recommended)
 1. New Web Service → GitHub repo @ `main` → deploy via **Blueprint** (reads repo-root `render.yaml`) or **Dockerfile**
-2. Render builds the repo-root `Dockerfile` (Python 3.11 + Chrome + Firefox) — `PORT` auto-set, health check `/health`
+2. Render builds the repo-root `Dockerfile` (`python:3.11-slim`) — `PORT` auto-set, health check on `/health`
 
-> Docker runtime is required if the problem needs browsers. The `Dockerfile` bundles both Chrome and Firefox.
+> No browser runtime needed — the app is a single FastAPI service; Playwright is a dev/test dependency only.
 
 ### Railway
 1. Connect the GitHub repo at [railway.app](https://railway.app) — the root `Dockerfile` is detected and built automatically
-2. (Plain-Python alternative: set the root directory to `starter-repo/` so the `Procfile` is used)
+2. (Plain-Python alternative: use the `Procfile` start command `web: python backend/main.py`)
 
 Both auto-deploy on push to `main`.
 
