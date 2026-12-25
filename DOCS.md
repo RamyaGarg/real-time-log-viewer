@@ -18,46 +18,44 @@ Built for 75-minute machine coding interviews. Demonstrates:
 
 ---
 
+## 🔌 API Endpoints
+
+- `GET /` — Tailwind UI (serves `static/index.html`)
+- `GET /health` — health check (status, log path, ring size, SSE subscriber count, active rotations, watcher state)
+- `GET /api/tail?lines=10` — last N lines (backward chunked seek; O(N) memory, multi-GB safe)
+- `GET /events?lines=10` — SSE stream; first event is `start` (seed of last N lines), then live `line` / `status` events
+- `POST /log/append` — append `count` × `message` lines (validated 1–500 lines, message ≤ 2000 chars)
+- `POST /log/demo` — kick off ~20s of sample traffic in the background
+- `GET /` static — the backend serves `static/` at the site root
+
+---
+
 ## ✨ Features
 
 | Feature | Description |
 |---------|-------------|
-| **Real-time Updates** | SSE stream shows status changes instantly |
-| **Live Data Display** | Track all operations with status badges |
-| **Event Log Console** | Raw SSE event stream for debugging |
-| **Multi-tab Sync** | Open multiple tabs - all stay in sync via SSE |
-| **Health Endpoint** | `/health` for load balancer checks |
-
----
-
-## 🔌 API Endpoints
-
-- `@app.get("/health")`
-- `@app.get("/events")`
-- `@app.post("/start")`
-- `@app.get("/geturl")`
-- `@app.post("/stop")`
-- `@app.post("/cleanup")`
-- `@app.get("/sessions")`
-- `@app.get("/", response_class=HTMLResponse)`
+| **tail -f streaming** | Append-only log tailer; rotation/truncation detected and announced |
+| **Last-10 seed** | Initial UI load reads only the last N lines (no full-file reads) |
+| **SSE live updates** | No page reloads — lines stream as the file grows |
+| **Multi-client** | Each browser tab gets its own SSE cursor; many clients in parallel |
+| **Health endpoint** | `/health` for load-balancer checks + live subscriber count |
+| **O(N) memory** | Backward chunked seek, so a multi-GB log costs only the requested window |
 
 ---
 
 ## 🏗 Architecture
 
 ```
-┌─────────────┐     REST POST      ┌─────────────┐     SSE      ┌─────────────┐
-│   Browser   │ ──────────────────▶ │  FastAPI    │ ────────────▶ │   Browser   │
-│  (Client)   │  /api/command      │  (Backend)  │  /events      │  (Client)   │
-└─────────────┘                    └──────┬──────┘               └─────────────┘
-                                          │
-                              ┌───────────┴───────────┐
-                              ▼                       ▼
-                        ┌─────────────┐         ┌─────────────┐
-                        │ In-Memory   │         │ Background  │
-                        │ Data Store  │         │ Workers     │
-                        │ (Dict)      │         │ (Retry)     │
-                        └─────────────┘         └─────────────┘
+┌─────────────┐   POST /log/append   ┌──────────────────────────────┐
+│  Browser UI │ ───────────────────▶ │  FastAPI  (single service)   │
+│  (many)     │   SSE GET /events    │                              │
+│             │ ◀─────────────────── │  TailWatcher → SSEManager    │
+└─────────────┘   seed + live lines  │                              │
+                                      │  RingBuffer(200) (in-memory) │
+                                      └─────────────┬──────────────┘
+                                                    ▼  incremental poll
+                                            logs/app.log
+                                         (append-only file)
 ```
 
 ---
@@ -107,6 +105,8 @@ PLAYWRIGHT_BASE_URL=http://localhost:8001 python -m pytest tests/e2e -v
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `PORT` | `8000` | Port to bind (auto-set by platform) |
+| `LOG_DIR` | `./logs` | Directory of the watched log file |
+| `LOG_FILE` | `app.log` | Log file name (path = `$LOG_DIR/$LOG_FILE`) |
 
 ---
 
@@ -115,22 +115,25 @@ PLAYWRIGHT_BASE_URL=http://localhost:8001 python -m pytest tests/e2e -v
 ```
 {repo}/
 ├── backend/
-│   ├── main.py          # FastAPI app with auto-port detection
-│   ├── utils.py         # SSEManager, retry_with_backoff, tail_file
-│   └── models.py        # Pydantic models
+│   ├── main.py          # FastAPI app (lifespan, auto-port detection, SSE/REST routes)
+│   ├── utils.py         # SSEManager, RingBuffer, last_n_lines, TailWatcher
+│   └── models.py        # Pydantic models (AppendRequest with bounds)
 ├── static/
 │   └── index.html       # Tailwind + vanilla JS UI with SSE
 ├── tests/
-│   └── e2e/             # Playwright E2E tests
+│   └── e2e/             # Playwright E2E tests (pytest)
 ├── scripts/
 │   ├── test_commands.txt    # Manual curl tests
 │   ├── code_review.py       # Code cleanup
 │   ├── setup_project.py     # Project initialization
-│   └── deploy.py            # This script
+│   ├── sse_smoke.py         # SSE stream smoke test
+│   ├── rot_smoke.py         # Rotation-detection smoke test
+│   ├── deploy.py            # GitHub PR + deploy + docs helper
+│   └── deploy.sh            # Shell deploy helper
 ├── CLAUDE.md            # 6-phase workflow
 ├── requirements.txt     # Python deps
 ├── Procfile             # Start command (python backend/main.py)
-├── Dockerfile           # Container build
+├── Dockerfile           # Container build (python:3.11-slim)
 ├── render.yaml          # Render Blueprint
 └── README.md            # Quick start
 ```
