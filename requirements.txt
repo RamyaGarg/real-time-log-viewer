@@ -1,0 +1,10 @@
+# Core
+fastapi
+uvicorn
+pydantic
+
+# Testing
+playwright
+pytest
+pytest-playwright
+httpx

@@ -1,0 +1,27 @@
+# Real-Time Log Viewer - Manual Verification (CURL)
+# Start server: python backend/main.py  (auto-port from PORT env, default 8000)
+
+# 1. Health check (shows log file size, tail offset, subscriber count)
+curl http://localhost:8000/health
+
+# 2. Fetch last 10 lines (backward-seek, works on multi-GB files)
+curl "http://localhost:8000/api/tail?lines=10"
+
+# 3. Append lines to the log (simulate a producer)
+curl -X POST http://localhost:8000/log/append \
+  -H "Content-Type: application/json" \
+  -d '{"count": 3, "message": "order processed"}'
+
+# 4. Bulk-fill the log (simulate a large file cheaply)
+curl -X POST http://localhost:8000/log/demo \
+  -H "Content-Type: application/json" \
+  -d '{"count": 5000, "bytes_per_line": 128}'
+
+# 5. Watch the SSE stream (run while steps 3/4 append in another terminal)
+curl -N http://localhost:8000/events
+
+# 6. Verify /health shows subscriber count while /events is open
+curl http://localhost:8000/health
+
+# 7. UI at root
+curl http://localhost:8000/ | head -c 200

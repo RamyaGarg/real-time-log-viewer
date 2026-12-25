@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Real-Time Log Viewer</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        @media (prefers-color-scheme: dark) {
+            .log-line { background: linear-gradient(90deg, rgba(100,100,100,.3) 0%, transparent 4px, transparent 100%); }
+        }
+    </style>
+</head>
+<body class="bg-slate-900 text-slate-100 min-h-screen font-sans">
+    <header class="bg-slate-800 border-b border-slate-700 px-6 py-3 flex justify-between items-center">
+        <h1 class="text-xl font-bold tracking-tight">Real-Time Log Viewer</h1>
+        <div id="connection-status" class="flex items-center gap-3 text-sm">
+            <span id="status-dot" class="h-2.5 w-2.5 rounded-full bg-slate-400"></span>
+            <span id="status-text" class="font-medium">Connecting...</span>
+            <span id="subscriber-count" class="text-slate-400 hidden">|</span>
+        </div>
+    </header>
+
+    <main class="max-w-5xl mx-auto p-6 grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <!-- Log File Info & Controls -->
+        <div class="bg-slate-800 rounded-xl border border-slate-700 p-5">
+            <h2 class="text-lg font-semibold mb-4">Log File Control</h2>
+
+            <div class="space-y-3">
+                <div>
+                    <label class="block text-xs font-semibold text-slate-400 mb-1" for="lines-input">Show Last N Lines</label>
+                    <input type="number" id="lines-input" value="10" min="1" max="500" class="w-full px-3 py-2 bg-slate-900 border border-slate-600 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500" data-testid="lines-input">
+                </div>
+                <button id="refresh-btn" class="w-full px-3 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-medium rounded-lg transition-colors" data-testid="refresh-btn">
+                    Load Last Lines
+                </button>
+            </div>
+
+            <div class="mt-6 pt-4 border-t border-slate-700 space-y-3">
+                <button id="append-btn" class="w-full px-3 py-2 bg-emerald-700 hover:bg-emerald-600 text-white font-medium rounded-lg transition-colors" data-testid="append-btn">
+                    Append Test Lines
+                </button>
+                <button id="demo-btn" class="w-full px-3 py-2 bg-amber-700 hover:bg-amber-600 text-white font-medium rounded-lg transition-colors" data-testid="demo-btn">
+                    Fill Log (5000 lines)
+                </button>
+            </div>
+        </div>
+
+        <!-- Health Status -->
+        <div class="bg-slate-800 rounded-xl border border-slate-700 p-5">
+            <h2 class="text-lg font-semibold mb-4">Server Health</h2>
+            <div id="health-info" class="space-y-2 text-sm" data-testid="health-info">
+                <div class="flex justify-between"><span>File size</span><span id="health-file-size" class="text-slate-400">--</span></div>
+                <div class="flex justify-between"><span>Subscribers</span><span id="health-subscribers" class="text-slate-400">--</span></div>
+                <div class="flex justify-between"><span>Watches</span><span id="health-watches" class="text-slate-400">--</span></div>
+                <div class="flex justify-between"><span>Rotations</span><span id="health-rotations" class="text-slate-400">--</span></div>
+            </div>
+        </div>
+
+        <!-- Live Log Stream -->
+        <div class="lg:col-span-2">
+            <div class="bg-slate-800 rounded-xl border border-slate-700 overflow-hidden" data-testid="sse-console">
+                <div class="bg-slate-700 px-4 py-2.5 flex justify-between items-center text-slate-300 text-xs font-mono">
+                    <span>LIVE LOG STREAM (SSE)</span>
+                    <button id="clear-btn" class="hover:text-white transition-colors" data-testid="clear-btn">Clear</button>
+                </div>
+                <div id="log-display" class="p-4 font-mono text-xs h-64 overflow-y-auto" data-testid="event-log">
+                    <div class="text-slate-500">Waiting for log data...</div>
+                </div>
+            </div>
+        </div>
+    </main>
+
+    <script>
+        // --- DOM references ---
+        const statusDot = document.getElementById('status-dot');
+        const statusText = document.getElementById('status-text');
+        const subscriberCount = document.getElementById('subscriber-count');
+        const healthFile = document.getElementById('health-file-size');
+        const healthSubs = document.getElementById('health-subscribers');
+        const healthWatches = document.getElementById('health-watches');
+        const healthRots = document.getElementById('health-rotations');
+        const healthInfo = document.getElementById('health-info');
+        const logDisplay = document.getElementById('log-display');
+        const linesInput = document.getElementById('lines-input');
+        const refreshBtn = document.getElementById('refresh-btn');
+        const appendBtn = document.getElementById('append-btn');
+        const demoBtn = document.getElementById('demo-btn');
+        const clearBtn = document.getElementById('clear-btn');
+
+        let eventSource = null;
+        let totalLines = 0;
+
+        // --- Update UI ---
+        function setConnected(isConnected) {
+            statusDot.className = isConnected
+                ? 'h-2.5 w-2.5 rounded-full bg-emerald-400'
+                : 'h-2.5 w-2.5 rounded-full bg-rose-400';
+            statusText.textContent = isConnected ? 'Connected' : 'Offline';
+            statusText.className = isConnected
+                ? 'font-medium text-emerald-400'
+                : 'font-medium text-rose-400';
+        }
+
+        function addLogLine(text, color = 'text-slate-300') {
+            const line = document.createElement('div');
+            line.className = `log-line px-2 py-0.5 ${color}`;
+            line.innerHTML = `<span class="text-slate-500">${new Date().toLocaleTimeString()}</span> ${text}`;
+            logDisplay.appendChild(line);
+            logDisplay.scrollTop = logDisplay.scrollHeight;
+        }
+
+        function formatBytes(bytes) {
+            if (bytes < 1024) return bytes + ' B';
+            if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
+            return (bytes / 1024 / 1024).toFixed(1) + ' MB';
+        }
+
+        // --- REST endpoints ---
+        async function refreshTail() {
+            const n = parseInt(linesInput.value) || 10;
+            try {
+                const res = await fetch(`/api/tail?lines=${n}`);
+                const data = await res.json();
+                // Clear and render
+                logDisplay.innerHTML = '';
+                data.lines.forEach(l => addLogLine(l, 'text-slate-200'));
+                totalLines = data.line_count;
+            } catch (e) {
+                addLogLine(`Failed to load lines: ${e.message}`, 'text-rose-400');
+            }
+        }
+
+        async function loadHealth() {
+            try {
+                const res = await fetch('/health');
+                const h = await res.json();
+                healthFile.textContent = formatBytes(h.file_size_bytes);
+                healthSubs.textContent = h.subscribers;
+                subscriberCount.textContent = `${h.subscribers} ${h.subscribers === 1 ? 'client' : 'clients'}`;
+                subscriberCount.classList.toggle('hidden', h.subscribers === 0);
+                healthWatches.textContent = h.watch_active ? 'Yes' : 'No';
+                healthRots.textContent = h.rotations || 0;
+            } catch (e) {
+                addLogLine(`Health check failed: ${e.message}`, 'text-rose-400');
+            }
+        }
+
+        // --- SSE stream ---
+        function initSSE() {
+            const n = parseInt(linesInput.value) || 10;
+            eventSource = new EventSource(`/events?lines=${n}`);
+
+            eventSource.onopen = () => {
+                setConnected(true);
+                addLogLine('SSE connection opened', 'text-emerald-400');
+            };
+
+            eventSource.onerror = () => {
+                setConnected(false);
+                addLogLine('SSE connection lost, retrying...', 'text-rose-400');
+            };
+
+            eventSource.onmessage = (evt) => {
+                const data = JSON.parse(evt.data);
+
+                if (data.type === 'start') {
+                    // Seed is the authoritative first render (also re-seeds on
+                    // every SSE reconnect) - replace any stale content.
+                    logDisplay.innerHTML = '';
+                    data.lines?.forEach(l => addLogLine(l, 'text-slate-200'));
+                    addLogLine(`Initial seed: ${data.lines?.length || 0} lines`, 'text-indigo-400');
+                } else if (data.type === 'line') {
+                    addLogLine(data.text, 'text-slate-200');
+                } else if (data.type === 'status') {
+                    if (data.detail?.includes('rotated')) {
+                        addLogLine(`Log rotated/truncated`, 'text-amber-400');
+                    }
+                }
+            };
+        }
+
+        // --- Append demo data ---
+        async function appendTestLines() {
+            try {
+                const res = await fetch('/log/append', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ count: 5, message: 'test log entry' })
+                });
+                const data = await res.json();
+                addLogLine(`Appended ${data.appended} lines (${totalLines + data.appended} total)`, 'text-emerald-400');
+            } catch (e) {
+                addLogLine(`Append failed: ${e.message}`, 'text-rose-400');
+            }
+        }
+
+        async function fillDemo() {
+            try {
+                const res = await fetch('/log/demo', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ count: 5000, bytes_per_line: 128 })
+                });
+                const d = await res.json();
+                addLogLine(`Filler complete: ${d.total_lines} lines, ${formatBytes(d.file_size)}`, 'text-amber-400');
+            } catch (e) {
+                addLogLine(`Demo fill failed: ${e.message}`, 'text-rose-400');
+            }
+        }
+
+        // --- Event listeners ---
+        refreshBtn.addEventListener('click', async () => {
+            logDisplay.innerHTML = '<div class="text-slate-500">Loading...</div>';
+            await refreshTail();
+        });
+
+        appendBtn.addEventListener('click', appendTestLines);
+        demoBtn.addEventListener('click', fillDemo);
+        clearBtn.addEventListener('click', () => {
+            logDisplay.innerHTML = '<div class="text-slate-500">Cleared.</div>';
+        });
+
+        // --- Startup ---
+        // The SSE 'start' seed is the single source of truth for the initial
+        // last-N render (the ring is backfilled from the file tail at startup),
+        // so we no longer race it with a parallel refreshTail() REST wipe.
+        loadHealth();
+        initSSE();
+
+        // Periodic health poll
+        setInterval(loadHealth, 3000);
+    </script>
+</body>
+</html>
