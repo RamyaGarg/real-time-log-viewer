@@ -1,6 +1,7 @@
 # Real-Time Log Viewer — Documentation
 
-**Deployed URL**: https://your-app.onrender.com
+**Deployed URL**: https://real-time-log-viewer-production.up.railway.app
+**Hosting**: Railway (single-service Docker, root `Dockerfile`)
 **Generated**: 2026-12-25
 **Repository**: https://github.com/RamyaGarg/real-time-log-viewer
 
@@ -90,16 +91,37 @@ PLAYWRIGHT_BASE_URL=http://localhost:8001 python -m pytest tests/e2e -v
 
 ## 📦 Deployment
 
-### Render
+### Live Instance (Railway)
+| | |
+|---|---|
+| **Public URL** | https://real-time-log-viewer-production.up.railway.app |
+| **Host** | Railway (single-service Docker — root `Dockerfile`) |
+| **Health** | `GET /health` → `{"status":"healthy", …, "watch_active":true}` |
+| **Region** | `ams` (Railway Europe) |
+
+The container binds Railway's injected `PORT` (default 8000 locally). A log
+file is created at `logs/app.log` on first boot.
+
+### Re-deploy from source
+```bash
+# 1. Authenticate
+railway login
+
+# 2. Create a project and link it (run inside the repo root)
+railway init --name real-time-log-viewer
+
+# 3. Upload + build + run the root Dockerfile
+railway up -d
+
+# 4. Expose a public domain
+railway domain            # → https://<name>-production.up.railway.app
+```
+
+### Render (alternative)
 1. Connect GitHub repo to Render
 2. Build Command: `pip install -r requirements.txt`
 3. Start Command: `python backend/main.py`
 4. Auto-deploys on push to `main`
-
-### Railway
-1. Connect GitHub repo to Railway
-2. Auto-detects Python, uses `Procfile`
-3. Auto-deploys on push to `main`
 
 ### Environment Variables
 | Variable | Default | Description |
